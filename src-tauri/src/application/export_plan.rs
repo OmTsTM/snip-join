@@ -113,7 +113,7 @@ pub fn plan(
     // hole is drawn as one more piece and the footage around it is copied.
     let must_re_encode = edit.spans_multiple_media()
         || media.iter().any(MediaSource::is_still)
-        || !copy_may_begin_where_the_clips_do(edit, source)
+        || !copy_may_begin_where_the_clips_do(edit, source, index, smart)
         || (!edit.is_contiguous() && !smart);
     let spec = spec.clone().reconciled(must_re_encode);
     let output_duration = edit.duration();
@@ -171,12 +171,33 @@ pub fn plan(
 /// The first frame of a file is always such a picture, so a single clip taken
 /// from the very beginning is still copied however the rest of the file was
 /// encoded. Everything else waits for a file whose keyframes are all IDRs.
-fn copy_may_begin_where_the_clips_do(edit: &EditList, source: &MediaSource) -> bool {
-    if source.idr_keyframes {
+///
+/// HEVC counts a CRA as such a picture, because the exact-cut path strips the
+/// leading pictures that follow it and refer back. A plain copy, which is what
+/// a transport stream gets, has no way to strip them from only the first group
+/// of a piece, so there a CRA with leading pictures is no place to start: the
+/// cut came out with a second of broken frames at every seam. The index says
+/// whether the file has any; without one, an HEVC file is not trusted.
+fn copy_may_begin_where_the_clips_do(
+    edit: &EditList,
+    source: &MediaSource,
+    index: Option<&Keyframes>,
+    smart: bool,
+) -> bool {
+    let clips = edit.clips();
+    if clips.len() == 1 && clips[0].source.start().seconds() <= 1e-6 {
         return true;
     }
-    let clips = edit.clips();
-    clips.len() == 1 && clips[0].source.start().seconds() <= 1e-6
+    if !source.idr_keyframes {
+        return false;
+    }
+    if smart {
+        return true;
+    }
+    match index {
+        Some(index) => index.entries.iter().all(|keyframe| keyframe.leading == 0),
+        None => !source.video.as_ref().is_some_and(|video| video.codec == "hevc"),
+    }
 }
 
 /// A pure stream copy: one piece straight to the destination, or several
@@ -696,6 +717,27 @@ mod tests {
         step.args.iter().any(|a| a == "copy")
     }
 
+    /// A WebM cannot hold H.264 and AAC, which is what a re-encode writes; the
+    /// export used to start anyway and die on FFmpeg's header error.
+    #[test]
+    fn a_re_encode_into_a_container_that_cannot_hold_it_is_refused() {
+        let attempt = |output: &str| {
+            plan(
+                std::slice::from_ref(&source()),
+                &gapped(),
+                &ExportSpec::fast(),
+                &capabilities(),
+                Path::new(output),
+                Path::new("C:/tmp"),
+                "job1",
+                &[],
+            )
+        };
+        assert!(matches!(attempt("C:/out/final.webm"), Err(AppError::InvalidInput(_))));
+        assert!(matches!(attempt("C:/out/final.mpg"), Err(AppError::InvalidInput(_))));
+        assert!(attempt("C:/out/final.mkv").is_ok());
+    }
+
     #[test]
     fn a_single_piece_copy_writes_straight_to_the_destination() {
         let edit = EditList::contiguous(vec![TimeRange::from_seconds(5.0, 20.0).unwrap()]).unwrap();
@@ -720,27 +762,6 @@ mod tests {
         assert_eq!(contents.lines().count(), 2);
         assert!(contents.lines().all(|l| l.starts_with("file '")));
         assert!(contents.ends_with('\n'), "the concat demuxer needs a final newline");
-    }
-
-    /// A WebM cannot hold H.264 and AAC, which is what a re-encode writes; the
-    /// export used to start anyway and die on FFmpeg's header error.
-    #[test]
-    fn a_re_encode_into_a_container_that_cannot_hold_it_is_refused() {
-        let attempt = |output: &str| {
-            plan(
-                std::slice::from_ref(&source()),
-                &gapped(),
-                &ExportSpec::fast(),
-                &capabilities(),
-                Path::new(output),
-                Path::new("C:/tmp"),
-                "job1",
-                &[],
-            )
-        };
-        assert!(matches!(attempt("C:/out/final.webm"), Err(AppError::InvalidInput(_))));
-        assert!(matches!(attempt("C:/out/final.mpg"), Err(AppError::InvalidInput(_))));
-        assert!(attempt("C:/out/final.mkv").is_ok());
     }
 
     #[test]

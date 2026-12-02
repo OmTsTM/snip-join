@@ -446,6 +446,13 @@ media falls back to the ordinary locations rather than failing every write.
 - **Theora is not a web codec any more.** Chromium dropped its decoder, so an
   `.ogv` classified as native loaded, seeked and drew black. It goes through a
   preview copy like anything else the web view cannot decode.
+- **A CRA is only an entry point on the exact-cut path.** HEVC flags a CRA as a
+  keyframe and as random access, and `keyframes_are_idr` lets it through
+  because the smart cut strips the leading pictures after it. The plain copy —
+  every transport stream — cannot, and its seams decoded against references
+  the piece did not hold. `copy_may_begin_where_the_clips_do` takes the index:
+  outside the smart path, any keyframe with leading pictures forces a re-encode,
+  and an HEVC file with no index is not trusted.
 - **A file's clock does not start at zero.** Every position the editor holds is
   measured from the start of the file, and so is `-ss`, to which FFmpeg adds the
   container's start time. Packet timestamps are on the file's own clock, which
@@ -744,7 +751,7 @@ pnpm app:dev -- -- path/to/video.mp4   # open a file at launch
 pnpm typecheck          # tsc --build, strict, both projects
 pnpm test               # renderer unit tests
 pnpm i18n:check         # placeholder parity across locales, and dead keys
-cd src-tauri && cargo test              # 209 unit + 22 end-to-end
+cd src-tauri && cargo test              # 209 unit + 23 end-to-end
 cd src-tauri && cargo clippy --all-targets
 cd src-tauri && cargo fmt --all         # rustfmt.toml sits at the repo root
 pnpm ffmpeg:fetch       # download the FFmpeg that gets bundled

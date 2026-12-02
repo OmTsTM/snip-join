@@ -1149,6 +1149,59 @@ async fn an_open_gop_hevc_source_is_cut_cleanly() {
     assert_eq!(decode_errors(&output), "", "no picture is left without its reference");
 }
 
+/// The same open-GOP HEVC footage in a transport stream, as a broadcast or a
+/// camera writes it. A transport stream gets the plain copy, which cannot strip
+/// the leading pictures from only the first group of a piece, and every seam
+/// came out with a second of pictures decoded without their references.
+#[tokio::test]
+async fn an_open_gop_hevc_transport_stream_is_never_copied_into_rubble() {
+    let path = workspace().join("open-gop.ts");
+    {
+        let _guard = fixture_lock(&path).await;
+        if !path.exists() {
+            let source = open_gop_fixture().await;
+            let tools = locator::tools().unwrap();
+            let args: Vec<String> = [
+                "-hide_banner",
+                "-nostdin",
+                "-loglevel",
+                "error",
+                "-y",
+                "-i",
+                &source.to_string_lossy(),
+                "-c",
+                "copy",
+                "-f",
+                "mpegts",
+                &path.to_string_lossy(),
+            ]
+            .iter()
+            .map(|a| a.to_string())
+            .collect();
+            runner::run_capturing_stdout(&tools.ffmpeg, &args).await.expect("open-GOP TS");
+        }
+    }
+    let source = opened(&path).await;
+    assert!(!source.supports_smart_cut(), "a transport stream is copied the plain way");
+
+    let edit = EditList::contiguous(vec![
+        TimeRange::from_seconds(0.5, 3.0).unwrap(),
+        TimeRange::from_seconds(7.2, 11.9).unwrap(),
+    ])
+    .unwrap();
+    let (output, plan) = export_media_planned(
+        std::slice::from_ref(&source),
+        &edit,
+        ExportSpec::fast(),
+        "open-gop-cut.ts",
+    )
+    .await;
+
+    assert_eq!(plan.effective_mode, ExportMode::Precise, "no copy may start on such a keyframe");
+    assert_eq!(decode_errors(&output), "", "no picture is left without its reference");
+    assert_eq!(band_changes(&output).await, vec![(0, "red"), (75, "green"), (99, "blue")]);
+}
+
 /// A portrait phone clip is stored sideways with a display matrix that turns
 /// it upright. The pieces cannot carry the matrix, so the finished file has to
 /// have it put back, or the export comes out lying on its side.
