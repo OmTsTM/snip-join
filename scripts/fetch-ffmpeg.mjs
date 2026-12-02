@@ -23,7 +23,7 @@
 import { execFileSync } from 'node:child_process'
 import { createWriteStream } from 'node:fs'
 import { mkdir, readFile, rm, writeFile, readdir, stat } from 'node:fs/promises'
-import { existsSync } from 'node:fs'
+import { existsSync, mkdirSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { pipeline } from 'node:stream/promises'
 import { fileURLToPath } from 'node:url'
@@ -107,14 +107,18 @@ async function download(url, destination) {
  *
  * Shelling out to the platform's own unzip keeps the build free of an
  * archive-handling dependency for a step that runs once per release.
+ *
+ * On Windows that is the bsdtar in System32, which reads zip archives, rather
+ * than PowerShell's `Expand-Archive`: a runner image update left the module
+ * calling a .NET overload that no longer exists, and every release failed
+ * here before a line was compiled. The full path matters, because a runner
+ * can put Git's GNU tar first on PATH, and that one cannot read a zip.
  */
 function extract(archive, into) {
   if (process.platform === 'win32') {
-    execFileSync(
-      'powershell',
-      ['-NoProfile', '-Command', `Expand-Archive -LiteralPath '${archive}' -DestinationPath '${into}' -Force`],
-      { stdio: 'inherit' },
-    )
+    mkdirSync(into, { recursive: true })
+    const tar = join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'tar.exe')
+    execFileSync(tar, ['-xf', archive, '-C', into], { stdio: 'inherit' })
     return
   }
   execFileSync('unzip', ['-o', '-q', archive, '-d', into], { stdio: 'inherit' })
