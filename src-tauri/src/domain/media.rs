@@ -214,8 +214,9 @@ const WEB_CONTAINERS: &[&str] = &["mp4", "mov", "m4v", "webm", "ogg", "matroska"
 /// Video codecs Chromium decodes without relying on an optional OS component.
 /// HEVC is deliberately excluded: playback depends on a hardware decoder plus an
 /// OS codec pack, so treating it as native produces a silent black preview on
-/// machines that lack either.
-const WEB_VIDEO_CODECS: &[&str] = &["h264", "vp8", "vp9", "av1", "theora"];
+/// machines that lack either. Theora is excluded for the same symptom: Chromium
+/// removed its decoder, and an `.ogv` loaded, seeked and drew nothing but black.
+const WEB_VIDEO_CODECS: &[&str] = &["h264", "vp8", "vp9", "av1"];
 
 const WEB_AUDIO_CODECS: &[&str] = &["aac", "mp3", "opus", "vorbis", "flac", "pcm_s16le"];
 
@@ -376,6 +377,16 @@ mod tests {
         let ts = transport_stream(video("h264", "yuv420p"), "ac3");
         assert!(ts.preview_copies_video());
         assert!(!ts.preview_copies_audio());
+    }
+
+    #[test]
+    fn theora_is_previewed_through_a_copy_because_chromium_dropped_it() {
+        let theora = video("theora", "yuv420p");
+        assert_eq!(classify_playability("ogg", Some(&theora), None), Playability::NeedsProxy);
+        assert_eq!(
+            classify_playability("ogg", Some(&video("vp8", "yuv420p")), None),
+            Playability::Native
+        );
     }
 
     #[test]

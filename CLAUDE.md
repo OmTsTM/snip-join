@@ -434,6 +434,9 @@ media falls back to the ordinary locations rather than failing every write.
   opened at launch starts building its preview. Cancelling on any window left
   that file with a black stage and no error, and only on the runs where the
   probe beat the splash. The handler checks for the `main` label.
+- **Theora is not a web codec any more.** Chromium dropped its decoder, so an
+  `.ogv` classified as native loaded, seeked and drew black. It goes through a
+  preview copy like anything else the web view cannot decode.
 - **A file's clock does not start at zero.** Every position the editor holds is
   measured from the start of the file, and so is `-ss`, to which FFmpeg adds the
   container's start time. Packet timestamps are on the file's own clock, which
@@ -732,7 +735,7 @@ pnpm app:dev -- -- path/to/video.mp4   # open a file at launch
 pnpm typecheck          # tsc --build, strict, both projects
 pnpm test               # renderer unit tests
 pnpm i18n:check         # placeholder parity across locales, and dead keys
-cd src-tauri && cargo test              # 206 unit + 22 end-to-end
+cd src-tauri && cargo test              # 207 unit + 22 end-to-end
 cd src-tauri && cargo clippy --all-targets
 cd src-tauri && cargo fmt --all         # rustfmt.toml sits at the repo root
 pnpm ffmpeg:fetch       # download the FFmpeg that gets bundled
