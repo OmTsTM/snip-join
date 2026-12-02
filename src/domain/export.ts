@@ -100,6 +100,50 @@ export function isRestorationOff(restoration: Restoration): boolean {
   return restoration.denoise === 'off' && restoration.sharpen === 'off' && !restoration.deband
 }
 
+/**
+ * Whether a file with this extension can hold what a re-encoding export
+ * writes: pictures in `codec` beside AAC sound.
+ *
+ * Mirrors `VideoCodec::fits_in` in `src-tauri/src/domain/export.rs`. WebM,
+ * Ogg, MPEG program streams, MXF and GIF cannot, and an export written to the
+ * source's own extension died on FFmpeg's header error for every one of them.
+ */
+export function containerHoldsReEncode(extension: string, codec: VideoCodec): boolean {
+  switch (extension.toLowerCase()) {
+    case 'mp4':
+    case 'm4v':
+    case 'mov':
+    case 'mkv':
+      return true
+    case 'ts':
+    case 'm2ts':
+    case 'mts':
+      return codec !== 'av1'
+    case 'avi':
+    case 'flv':
+    case 'f4v':
+    case '3gp':
+      return codec === 'h264'
+    default:
+      return false
+  }
+}
+
+/**
+ * The destination, moved to an MP4 beside it when a re-encode could not be
+ * stored under its own extension.
+ *
+ * Only the extension changes, and it changes in the field the user is looking
+ * at, so the file that appears is the file the dialog named.
+ */
+export function fitDestination(destination: string, reEncodes: boolean, codec: VideoCodec): string {
+  if (!reEncodes || destination === '') return destination
+  const extension = /\.([^.\\/]+)$/.exec(destination)
+  if (extension && containerHoldsReEncode(extension[1] ?? '', codec)) return destination
+  const stem = extension ? destination.slice(0, -extension[0].length) : destination
+  return `${stem}.mp4`
+}
+
 /** Resolves a scale target against a source size, rounding to even dimensions. */
 export function resolveScale(
   scale: ScaleTarget,

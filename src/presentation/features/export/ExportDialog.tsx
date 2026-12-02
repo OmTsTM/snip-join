@@ -7,6 +7,7 @@ import {
   canCopyStreams,
   estimateSeconds,
   fastSpec,
+  fitDestination,
   resolveScale,
   type ExportMode,
   type ExportSpec,
@@ -58,7 +59,7 @@ export function ExportDialog({ open, onClose }: ExportDialogProps) {
   const cancelExport = useEditor((state) => state.cancelExport)
 
   const [spec, setSpec] = useState<ExportSpec>(fastSpec)
-  const [destination, setDestination] = useState('')
+  const [chosenDestination, setDestination] = useState('')
   const [showAdvanced, setShowAdvanced] = useState(false)
 
   const hasGaps = !isContiguous(timeline)
@@ -139,6 +140,16 @@ export function ExportDialog({ open, onClose }: ExportDialogProps) {
       setSpec((current) => ({ ...current, mode: 'precise' }))
     }
   }, [copyImpossible, spec.mode])
+
+  // A re-encode writes H.264, HEVC or AV1 beside AAC sound, and the suggested
+  // destination is the source's own extension. Where that container cannot
+  // hold the result — a WebM, an MPEG, an MXF, a GIF — the field shows an MP4
+  // instead, rather than the export stopping on FFmpeg's header error once it
+  // has started. It is derived, never written back: a copy writes the source's
+  // own codecs, which an MP4 often cannot hold, so going back to Copy has to
+  // bring the original extension back with it.
+  const reEncodes = spec.mode !== 'fast'
+  const destination = fitDestination(chosenDestination, reEncodes, spec.codec)
 
   const chooseDestination = useCallback(async () => {
     if (!source) return

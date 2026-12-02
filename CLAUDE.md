@@ -434,6 +434,15 @@ media falls back to the ordinary locations rather than failing every write.
   opened at launch starts building its preview. Cancelling on any window left
   that file with a black stage and no error, and only on the runs where the
   probe beat the splash. The handler checks for the `main` label.
+- **A re-encode cannot always keep the source's extension.** The dialog
+  suggests `<source> - snipped.<ext>`, and a re-encode writes H.264, HEVC or
+  AV1 with AAC — which a WebM, an Ogg, an MPEG program stream, an MXF or a GIF
+  cannot hold, so FFmpeg stopped on its header. `VideoCodec::fits_in` and its
+  mirror `containerHoldsReEncode` list where it fits; the dialog shows anything
+  else as `.mp4`, and the planner refuses it as a backstop. The MP4 is derived
+  from the chosen destination, never written over it: a copy keeps the
+  source's codecs, and leaving `.mp4` behind after switching back to Copy made
+  a WebM's VP8 fail on the MP4 header instead.
 - **Theora is not a web codec any more.** Chromium dropped its decoder, so an
   `.ogv` classified as native loaded, seeked and drew black. It goes through a
   preview copy like anything else the web view cannot decode.
@@ -735,7 +744,7 @@ pnpm app:dev -- -- path/to/video.mp4   # open a file at launch
 pnpm typecheck          # tsc --build, strict, both projects
 pnpm test               # renderer unit tests
 pnpm i18n:check         # placeholder parity across locales, and dead keys
-cd src-tauri && cargo test              # 207 unit + 22 end-to-end
+cd src-tauri && cargo test              # 209 unit + 22 end-to-end
 cd src-tauri && cargo clippy --all-targets
 cd src-tauri && cargo fmt --all         # rustfmt.toml sits at the repo root
 pnpm ffmpeg:fetch       # download the FFmpeg that gets bundled

@@ -119,6 +119,16 @@ pub fn plan(
     let output_duration = edit.duration();
 
     if spec.mode.re_encodes() {
+        let extension =
+            output.extension().map(|e| e.to_string_lossy().into_owned()).unwrap_or_default();
+        if !spec.codec.fits_in(&extension) {
+            // The dialog moves such a destination to an MP4 before this is
+            // reached; refusing here keeps FFmpeg's own complaint about codec
+            // parameters, which explains nothing, from being the answer.
+            return Err(AppError::InvalidInput(format!(
+                "a .{extension} file cannot hold the re-encoded video; export to .mp4 instead"
+            )));
+        }
         return Ok(ExportPlan {
             steps: vec![ExportStep {
                 args: transcoder::precise_export_args(media, edit, &spec, capabilities, output),
@@ -710,6 +720,27 @@ mod tests {
         assert_eq!(contents.lines().count(), 2);
         assert!(contents.lines().all(|l| l.starts_with("file '")));
         assert!(contents.ends_with('\n'), "the concat demuxer needs a final newline");
+    }
+
+    /// A WebM cannot hold H.264 and AAC, which is what a re-encode writes; the
+    /// export used to start anyway and die on FFmpeg's header error.
+    #[test]
+    fn a_re_encode_into_a_container_that_cannot_hold_it_is_refused() {
+        let attempt = |output: &str| {
+            plan(
+                std::slice::from_ref(&source()),
+                &gapped(),
+                &ExportSpec::fast(),
+                &capabilities(),
+                Path::new(output),
+                Path::new("C:/tmp"),
+                "job1",
+                &[],
+            )
+        };
+        assert!(matches!(attempt("C:/out/final.webm"), Err(AppError::InvalidInput(_))));
+        assert!(matches!(attempt("C:/out/final.mpg"), Err(AppError::InvalidInput(_))));
+        assert!(attempt("C:/out/final.mkv").is_ok());
     }
 
     #[test]

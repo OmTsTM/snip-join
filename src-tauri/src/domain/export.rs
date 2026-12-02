@@ -135,6 +135,27 @@ pub enum VideoCodec {
     Av1,
 }
 
+impl VideoCodec {
+    /// Whether a file with this extension can hold what a re-encoding export
+    /// writes: pictures in this codec beside AAC sound.
+    ///
+    /// The destination used to be the source's own extension whatever the
+    /// export wrote, and FFmpeg refused at the first packet for every format
+    /// that cannot carry H.264 and AAC: WebM and Ogg take only their own
+    /// codecs, an MPEG program stream only MPEG sound, MXF only PCM, a GIF
+    /// only GIF. Anything not listed is treated as unable to, because an MP4
+    /// beside the source is a lesser surprise than an export that stops.
+    /// Mirrored by `containerHoldsReEncode` in `src/domain/export.ts`.
+    pub fn fits_in(self, extension: &str) -> bool {
+        match extension.to_ascii_lowercase().as_str() {
+            "mp4" | "m4v" | "mov" | "mkv" => true,
+            "ts" | "m2ts" | "mts" => matches!(self, Self::H264 | Self::Hevc),
+            "avi" | "flv" | "f4v" | "3gp" => self == Self::H264,
+            _ => false,
+        }
+    }
+}
+
 /// Which encoder implementation to drive.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -261,6 +282,20 @@ mod tests {
     fn scale_multipliers_are_clamped_to_a_sane_range() {
         let (w, _) = ScaleTarget::Multiplier { factor: 99.0 }.resolve(1920, 1080);
         assert!(w <= 15360);
+    }
+
+    #[test]
+    fn a_re_encode_only_goes_where_its_codec_and_aac_can_be_stored() {
+        for extension in ["mp4", "MOV", "m4v", "mkv"] {
+            assert!(VideoCodec::Av1.fits_in(extension), "{extension}");
+        }
+        assert!(VideoCodec::Hevc.fits_in("ts"));
+        assert!(!VideoCodec::Av1.fits_in("m2ts"));
+        assert!(VideoCodec::H264.fits_in("avi"));
+        assert!(!VideoCodec::Hevc.fits_in("avi"));
+        for extension in ["webm", "ogv", "ogg", "mpg", "vob", "mxf", "gif", "wmv", "asf", ""] {
+            assert!(!VideoCodec::H264.fits_in(extension), "{extension}");
+        }
     }
 
     #[test]
