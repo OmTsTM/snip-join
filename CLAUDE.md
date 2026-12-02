@@ -406,8 +406,28 @@ media falls back to the ordinary locations rather than failing every write.
   (`SetProcessInformation`, control mask set, state clear) and starts it at
   `ABOVE_NORMAL_PRIORITY_CLASS`. Not higher: an encoder fills every core, and at
   high priority the window the user switched to would stutter instead. The
-  scrubbing proxy and the thumbnails stay `Ordinary`, because they run while the
-  user is working in the editor and must not take the processor from it.
+  thumbnails stay `Ordinary`, because they run while the user is working in the
+  editor and must not take the processor from it. The preview copy is
+  `Awaited`: the ordinary priority class, but exempt from the throttling, since
+  a file cannot be edited until it exists, and the throttling only starts once
+  the editor is not in front — when there is nothing of ours on screen to
+  protect.
+- **A preview copy is a remux whenever it can be.** A transport stream, or a
+  Matroska file of H.264, is refused by the web view for its *container*; its
+  pictures decode fine. Re-encoding every frame to get them into an MP4 made a
+  feature-length `.ts` take minutes to open and a five hour live recording look
+  as if it never would. `MediaSource::preview_copies_video` decides when the
+  packets can be moved across instead (H.264, VP9 or AV1, 8-bit 4:2:0, not
+  HDR), and the sound is copied alongside when the MP4 muxer and the web view
+  both take it — a broadcast's AC-3 is encoded. The copy keeps the source's
+  full size and skips `+faststart`, which would rewrite a file as large as the
+  recording a second time. If the copy fails, `build_proxy` encodes instead.
+- **A preview copy is written under a name it is never looked up by.**
+  `partial_proxy_path` (`….mp4.part`), renamed once FFmpeg exits cleanly. It
+  used to be written under its final name and deleted on failure, which a
+  closed window or a restarted machine never got to do: the next start found a
+  half-written file and played it as the whole video. The final names moved
+  from `proxy-` to `preview-` so no copy written the old way is trusted.
 - **A zustand selector must return a reference-stable value.** State is read
   through `useSyncExternalStore`, which compares snapshots by identity, so a
   selector that derives a fresh object or array on every call never compares
@@ -699,7 +719,7 @@ pnpm app:dev -- -- path/to/video.mp4   # open a file at launch
 pnpm typecheck          # tsc --build, strict, both projects
 pnpm test               # renderer unit tests
 pnpm i18n:check         # placeholder parity across locales, and dead keys
-cd src-tauri && cargo test              # 195 unit + 20 end-to-end
+cd src-tauri && cargo test              # 204 unit + 21 end-to-end
 cd src-tauri && cargo clippy --all-targets
 cd src-tauri && cargo fmt --all         # rustfmt.toml sits at the repo root
 pnpm ffmpeg:fetch       # download the FFmpeg that gets bundled

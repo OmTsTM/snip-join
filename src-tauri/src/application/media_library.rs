@@ -32,11 +32,26 @@ pub async fn open(raw_path: &str) -> AppResult<MediaSource> {
 /// same clip reuses the proxy instead of transcoding it again.
 pub fn proxy_path(source: &MediaSource) -> PathBuf {
     let fingerprint = fingerprint(source);
-    proxy_dir().join(format!("proxy-{fingerprint:016x}.mp4"))
+    // Not the `proxy-` names earlier versions wrote. Those were written under
+    // their final name, so one interrupted by a closed window or a restart is
+    // indistinguishable from a finished one; a new name means none of them is
+    // ever trusted, and the startup sweep removes them with the folder once it
+    // has gone unused.
+    proxy_dir().join(format!("preview-{fingerprint:016x}.mp4"))
 }
 
 pub fn proxy_dir() -> PathBuf {
     paths::scratch_root().join("proxies")
+}
+
+/// Where a proxy is written while it is being built.
+///
+/// Only a finished proxy is given its real name, so `proxy_is_cached` can
+/// never mistake a build that was interrupted for one that completed.
+pub fn partial_proxy_path(proxy: &Path) -> PathBuf {
+    let mut name = proxy.as_os_str().to_owned();
+    name.push(".part");
+    PathBuf::from(name)
 }
 
 /// True when a usable proxy already exists on disk.
@@ -150,5 +165,16 @@ mod tests {
             proxy_path(&source("C:/a.mkv", Playability::NeedsProxy, true)),
             proxy_path(&grown)
         );
+    }
+
+    /// The name a finished proxy is looked up by is never the one it is
+    /// written under, so an interrupted build is never read back as whole.
+    #[test]
+    fn a_proxy_is_built_under_a_name_it_is_never_looked_up_by() {
+        let proxy = proxy_path(&source("C:/a.ts", Playability::NeedsProxy, true));
+        let partial = partial_proxy_path(&proxy);
+        assert_ne!(partial, proxy);
+        assert_eq!(partial.parent(), proxy.parent());
+        assert!(partial.to_string_lossy().ends_with(".mp4.part"));
     }
 }

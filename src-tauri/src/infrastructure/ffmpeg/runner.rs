@@ -30,9 +30,19 @@ pub struct Progress {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Priority {
     /// Whatever the scheduler decides. Right for work the editor starts on its
-    /// own account, such as a scrubbing proxy, which must not take the processor
+    /// own account, such as the filmstrip, which must not take the processor
     /// away from the window the user is working in.
     Ordinary,
+    /// Work the editor itself is waiting on: the preview copy a file cannot be
+    /// edited without.
+    ///
+    /// Kept at the ordinary priority class, so the editor stays as responsive
+    /// while it runs as it ever was, but exempt from the throttling described
+    /// under `Export`. That throttling only begins once the editor is no longer
+    /// in front — when there is nothing on screen of ours left to protect, and
+    /// the person who opened a long recording and went to read something else
+    /// came back to find it still "preparing".
+    Awaited,
     /// Work the user is sitting and waiting for: an export.
     ///
     /// Windows 11 decides how fast a process may run from whether its windows
@@ -67,7 +77,7 @@ fn spawn_command(program: &Path, priority: Priority) -> Command {
         // The priority class is a creation flag rather than a call after the
         // spawn, so the process never runs a single instruction without it.
         let class = match priority {
-            Priority::Ordinary => 0,
+            Priority::Ordinary | Priority::Awaited => 0,
             Priority::Export => ABOVE_NORMAL_PRIORITY_CLASS,
         };
         command.creation_flags(CREATE_NO_WINDOW | class);
@@ -86,7 +96,7 @@ fn spawn_piped(program: &Path, args: &[String], priority: Priority) -> AppResult
         .spawn()
         .map_err(|e| AppError::Internal(format!("could not start FFmpeg: {e}")))?;
 
-    if priority == Priority::Export {
+    if priority != Priority::Ordinary {
         exempt_from_throttling(&child);
     }
 
@@ -435,6 +445,26 @@ mod tests {
         let parent = unsafe { GetPriorityClass(GetCurrentProcess()) };
         assert_eq!(class, parent);
         assert_eq!(control, 0);
+    }
+
+    /// The preview copy: never throttled, but no higher than the editor
+    /// itself, so building it cannot make the window it is built for stutter.
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn awaited_work_is_never_throttled_but_stays_at_ordinary_priority() {
+        use windows_sys::Win32::System::Threading::{
+            GetCurrentProcess, GetPriorityClass, PROCESS_POWER_THROTTLING_EXECUTION_SPEED,
+        };
+
+        let mut child = idle_child(Priority::Awaited);
+        let (class, control, state) = scheduling_of(&child);
+        child.kill().await.ok();
+
+        // SAFETY: the pseudo-handle of the current process is always valid.
+        let parent = unsafe { GetPriorityClass(GetCurrentProcess()) };
+        assert_eq!(class, parent);
+        assert_ne!(control & PROCESS_POWER_THROTTLING_EXECUTION_SPEED, 0);
+        assert_eq!(state & PROCESS_POWER_THROTTLING_EXECUTION_SPEED, 0);
     }
 
     #[test]

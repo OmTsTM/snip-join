@@ -10,7 +10,7 @@
 
 use std::path::{Path, PathBuf};
 
-use snipjoin_lib::application::export_plan;
+use snipjoin_lib::application::{export_plan, media_library};
 use snipjoin_lib::domain::edl::{Clip, EditList};
 use snipjoin_lib::domain::export::{
     ExportMode, ExportSpec, QualityTarget, Restoration, RestorationLevel, ScaleTarget,
@@ -19,7 +19,9 @@ use snipjoin_lib::domain::export::{
 use snipjoin_lib::domain::media::MediaSource;
 use snipjoin_lib::domain::time::{Instant, TimeRange};
 use snipjoin_lib::infrastructure::executor;
-use snipjoin_lib::infrastructure::ffmpeg::{capabilities, keyframes, locator, probe, runner};
+use snipjoin_lib::infrastructure::ffmpeg::{
+    capabilities, keyframes, locator, probe, runner, transcoder,
+};
 
 const FIXTURE_SECONDS: f64 = 30.0;
 
@@ -1436,4 +1438,102 @@ async fn an_ordinary_recording_still_copies() {
         plan.re_encoded,
         edit.duration()
     );
+}
+
+/// The B-frame fixture moved into an MPEG transport stream whose clock starts
+/// half a minute in, which is what a broadcast capture or a recorded live
+/// stream looks like: the same pictures, a container the web view refuses,
+/// and timestamps that do not begin at zero.
+async fn transport_stream_fixture() -> PathBuf {
+    let path = workspace().join("recording.ts");
+    let _guard = fixture_lock(&path).await;
+    if path.exists() {
+        return path;
+    }
+    let source = bframes_fixture().await;
+
+    let tools = locator::tools().expect("FFmpeg must be installed to run these tests");
+    let args: Vec<String> = [
+        "-hide_banner",
+        "-nostdin",
+        "-loglevel",
+        "error",
+        "-y",
+        "-i",
+        &source.to_string_lossy(),
+        "-c",
+        "copy",
+        "-output_ts_offset",
+        "30",
+        "-f",
+        "mpegts",
+        &path.to_string_lossy(),
+    ]
+    .iter()
+    .map(|a| a.to_string())
+    .collect();
+
+    runner::run_capturing_stdout(&tools.ffmpeg, &args)
+        .await
+        .expect("the transport stream fixture could not be produced");
+    path
+}
+
+/// Sizes of every video packet, in file order.
+async fn video_packet_sizes(path: &Path) -> Vec<u64> {
+    let tools = locator::tools().unwrap();
+    let args: Vec<String> = [
+        "-v",
+        "error",
+        "-select_streams",
+        "v:0",
+        "-show_entries",
+        "packet=size",
+        "-of",
+        "csv=p=0",
+        &path.to_string_lossy(),
+    ]
+    .iter()
+    .map(|a| a.to_string())
+    .collect();
+    let output = runner::run_capturing_stdout(&tools.ffprobe, &args).await.expect("packets");
+    output.lines().filter_map(|line| line.trim().trim_end_matches(',').parse().ok()).collect()
+}
+
+/// Opening a long transport stream used to mean re-encoding every frame of it
+/// before the editor would let go of "preparing". Its pictures are H.264 the
+/// web view decodes, so the preview is now the same packets in an MP4: every
+/// one of them carried across byte for byte, and the picture at a given time
+/// is the one the editor expects there.
+#[tokio::test]
+async fn a_transport_streams_preview_is_its_own_packets_in_an_mp4() {
+    let path = transport_stream_fixture().await;
+    let source = opened(&path).await;
+    assert!(source.container.contains("mpegts"));
+    assert!(media_library::needs_proxy(&source), "the web view does not demux MPEG-TS");
+    assert!(source.preview_copies_video());
+
+    let caps = capabilities::capabilities().await.expect("capabilities");
+    let preview = workspace().join("recording-preview.mp4");
+    let args = transcoder::proxy_args(&source, caps, &preview, true);
+    let (_tx, rx) = tokio::sync::watch::channel(false);
+    let last = executor::run_single(&args, source.duration.seconds(), rx, |_| {})
+        .await
+        .expect("the preview copy must succeed");
+    assert!(last.out_time > 0.0);
+
+    // Each packet is the same picture; only its framing changes, because a
+    // transport stream marks where a unit starts with a start code and an MP4
+    // with its length, which moves a keyframe's size by a byte. An encode
+    // would change every size, and most of them by far more than that.
+    let (copied, original) = (video_packet_sizes(&preview).await, video_packet_sizes(&path).await);
+    assert_eq!(copied.len(), original.len(), "every packet is carried across");
+    for (index, (a, b)) in copied.iter().zip(&original).enumerate() {
+        assert!(a.abs_diff(*b) <= 4, "packet {index} was rewritten: {a} against {b}");
+    }
+    let length = duration_of(&preview).await;
+    assert!((length - 30.0).abs() < 0.2, "the preview is the whole recording, got {length}");
+    for (at, colour) in [(5.0, "red"), (15.0, "green"), (25.0, "blue")] {
+        assert_eq!(dominant(colour_at(&preview, at).await), colour, "at {at}s");
+    }
 }

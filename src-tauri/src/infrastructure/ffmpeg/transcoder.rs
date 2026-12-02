@@ -564,10 +564,21 @@ pub fn concat_list_entry_with_duration(path: &Path, duration: f64) -> String {
 /// Builds the arguments for a scrubbing proxy.
 ///
 /// Speed beats quality here by a wide margin, so this uses the fastest preset
-/// available and a coarse quality target.
-pub fn proxy_args(source: &MediaSource, capabilities: &Capabilities, output: &Path) -> Vec<String> {
-    let encoder =
-        capabilities.resolve_encoder(VideoCodec::H264, crate::domain::export::EncoderBackend::Auto);
+/// available and a coarse quality target. With `copy`, whatever the web view
+/// can already decode is moved across untouched instead (see
+/// `MediaSource::preview_copies_video`); the caller falls back to `copy: false`
+/// if that run fails, since a container can hold packets an MP4 will not take.
+///
+/// The muxer is named rather than read off the extension, because the file is
+/// written under a temporary name and renamed once it is whole.
+pub fn proxy_args(
+    source: &MediaSource,
+    capabilities: &Capabilities,
+    output: &Path,
+    copy: bool,
+) -> Vec<String> {
+    let copy_video = copy && source.preview_copies_video();
+    let copy_audio = copy_video && source.preview_copies_audio();
 
     let mut args = base_args();
 
@@ -584,19 +595,37 @@ pub fn proxy_args(source: &MediaSource, capabilities: &Capabilities, output: &Pa
     args.extend(["-map".into(), "0:v:0".into()]);
     args.extend(["-map".into(), "0:a:0?".into()]);
 
-    // Simple filtering auto-applies the display matrix, so the proxy comes out
-    // the right way up without an explicit transpose.
-    if let Some((width, height)) = proxy_size(source) {
-        args.extend(["-vf".into(), format!("scale={width}:{height}:flags=bicubic")]);
+    if copy_video {
+        args.extend(["-c:v".into(), "copy".into()]);
+    } else {
+        let encoder = capabilities
+            .resolve_encoder(VideoCodec::H264, crate::domain::export::EncoderBackend::Auto);
+        // Simple filtering auto-applies the display matrix, so the proxy comes
+        // out the right way up without an explicit transpose.
+        if let Some((width, height)) = proxy_size(source) {
+            args.extend(["-vf".into(), format!("scale={width}:{height}:flags=bicubic")]);
+        }
+        args.extend(["-c:v".into(), encoder.to_string()]);
+        args.extend(fast_proxy_rate_control(encoder));
+        args.extend(["-pix_fmt".into(), "yuv420p".into()]);
     }
 
-    args.extend(["-c:v".into(), encoder.to_string()]);
-    args.extend(fast_proxy_rate_control(encoder));
-    args.extend(["-pix_fmt".into(), "yuv420p".into()]);
-    args.extend(["-c:a".into(), "aac".into()]);
-    args.extend(["-b:a".into(), "128000".into()]);
-    args.extend(["-ac".into(), "2".into()]);
-    args.extend(["-movflags".into(), "+faststart".into()]);
+    if copy_audio {
+        args.extend(["-c:a".into(), "copy".into()]);
+    } else {
+        args.extend(["-c:a".into(), "aac".into()]);
+        args.extend(["-b:a".into(), "128000".into()]);
+        args.extend(["-ac".into(), "2".into()]);
+    }
+
+    // Moving the index to the front rewrites the whole file a second time.
+    // For a small re-encoded proxy that is nothing; for a copy as large as a
+    // five hour recording it is minutes, and the web view reads a local file
+    // with range requests, so an index at the end costs it one extra read.
+    if !copy_video {
+        args.extend(["-movflags".into(), "+faststart".into()]);
+    }
+    args.extend(["-f".into(), "mp4".into()]);
     args.extend(progress_args());
     args.push(output.to_string_lossy().into_owned());
     args
@@ -936,10 +965,55 @@ mod tests {
     /// scrubbing can never run past the end of the picture.
     #[test]
     fn a_stills_proxy_covers_everything_it_can_be_stretched_to() {
-        let args = proxy_args(&still("C:/art/card.png"), &capabilities(), Path::new("p.mp4"));
+        let args = proxy_args(&still("C:/art/card.png"), &capabilities(), Path::new("p.mp4"), true);
         assert!(args.contains(&"-loop".to_string()));
         let bound: f64 = args[args.iter().position(|a| a == "-t").unwrap() + 1].parse().unwrap();
         assert_eq!(bound, 60.0);
+        assert_ne!(pair(&args, "-c:v").unwrap(), "copy", "a still has no stream to copy");
+    }
+
+    fn transport_stream(audio_codec: &str) -> MediaSource {
+        let mut ts = source(true);
+        ts.path = "C:/rec/live.ts".into();
+        ts.container = "mpegts".into();
+        ts.playability = Playability::NeedsProxy;
+        if let Some(audio) = ts.audio.as_mut() {
+            audio.codec = audio_codec.into();
+        }
+        ts
+    }
+
+    /// The preview of a transport stream of web codecs is a remux: no encoder,
+    /// no scaling, and the muxer named because the file is written under a
+    /// temporary name.
+    #[test]
+    fn a_transport_streams_preview_moves_the_packets_instead_of_encoding_them() {
+        let args =
+            proxy_args(&transport_stream("aac"), &capabilities(), Path::new("p.mp4.part"), true);
+        assert_eq!(pair(&args, "-c:v").unwrap(), "copy");
+        assert_eq!(pair(&args, "-c:a").unwrap(), "copy");
+        assert_eq!(pair(&args, "-f").unwrap(), "mp4");
+        assert!(!args.contains(&"-vf".to_string()), "a copy cannot be scaled");
+        assert!(!args.contains(&"+faststart".to_string()), "no second pass over a large copy");
+    }
+
+    #[test]
+    fn sound_the_web_view_cannot_play_is_encoded_beside_copied_pictures() {
+        let args =
+            proxy_args(&transport_stream("ac3"), &capabilities(), Path::new("p.mp4.part"), true);
+        assert_eq!(pair(&args, "-c:v").unwrap(), "copy");
+        assert_eq!(pair(&args, "-c:a").unwrap(), "aac");
+    }
+
+    /// The fallback when a copy fails: everything encoded, as before.
+    #[test]
+    fn a_preview_asked_not_to_copy_is_encoded() {
+        let args =
+            proxy_args(&transport_stream("aac"), &capabilities(), Path::new("p.mp4.part"), false);
+        assert_eq!(pair(&args, "-c:v").unwrap(), "h264_nvenc");
+        assert_eq!(pair(&args, "-c:a").unwrap(), "aac");
+        assert_eq!(pair(&args, "-f").unwrap(), "mp4");
+        assert_eq!(pair(&args, "-vf").unwrap(), "scale=1280:720:flags=bicubic");
     }
 
     /// The re-encoded frames beside a cut have to decode as one stream with

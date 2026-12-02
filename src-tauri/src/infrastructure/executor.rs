@@ -101,23 +101,25 @@ where
 }
 
 /// Runs a single FFmpeg invocation that produces one file, such as a proxy.
+///
+/// Answers with the last progress reported, so the caller can tell a run that
+/// wrote nothing from one that wrote what was asked.
 pub async fn run_single<F>(
     args: &[String],
     total_duration: f64,
     cancel: watch::Receiver<bool>,
     mut on_progress: F,
-) -> AppResult<()>
+) -> AppResult<runner::Progress>
 where
     F: FnMut(f64) + Send + 'static,
 {
     let tools = locator::tools()?;
     let span = total_duration.max(f64::EPSILON);
 
-    runner::run_with_progress(&tools.ffmpeg, args, Priority::Ordinary, cancel, move |progress| {
+    runner::run_with_progress(&tools.ffmpeg, args, Priority::Awaited, cancel, move |progress| {
         on_progress((progress.out_time / span).clamp(0.0, 1.0));
     })
     .await
-    .map(|_| ())
 }
 
 async fn write_list_file(path: &Path, contents: &str) -> AppResult<()> {

@@ -98,7 +98,7 @@ async fn build_proxy(
     app: &AppHandle,
     state: &State<'_, EditorState>,
     source: &MediaSource,
-    proxy: &PathBuf,
+    proxy: &Path,
     job_id: &str,
 ) -> AppResult<()> {
     tokio::fs::create_dir_all(media_library::proxy_dir())
@@ -106,24 +106,57 @@ async fn build_proxy(
         .map_err(|e| AppError::Internal(format!("the preview folder could not be created: {e}")))?;
 
     let capabilities = capabilities::capabilities().await?;
-    let args = transcoder::proxy_args(source, capabilities, proxy);
+    let partial = media_library::partial_proxy_path(proxy);
     let cancel = state.register_job(job_id);
 
-    let emitter = app.clone();
-    let id = job_id.to_string();
-    let result = executor::run_single(&args, source.duration.seconds(), cancel, move |progress| {
-        let _ = emitter.emit(events::PROXY_PROGRESS, JobProgress { job_id: id.clone(), progress });
-    })
-    .await;
+    let run = |copy: bool| {
+        let args = transcoder::proxy_args(source, capabilities, &partial, copy);
+        let emitter = app.clone();
+        let id = job_id.to_string();
+        let cancel = cancel.clone();
+        async move {
+            let last = executor::run_single(&args, source.duration.seconds(), cancel, move |p| {
+                let _ = emitter
+                    .emit(events::PROXY_PROGRESS, JobProgress { job_id: id.clone(), progress: p });
+            })
+            .await?;
+            if last.out_time <= 0.0 && last.frame == 0 {
+                return Err(AppError::EncodeFailed("the preview copy came out empty".into()));
+            }
+            Ok(())
+        }
+    };
+
+    let copied = if source.preview_copies_video() { Some(run(true).await) } else { None };
+    let result = match copied {
+        Some(Ok(())) => Ok(()),
+        Some(Err(AppError::Cancelled)) => Err(AppError::Cancelled),
+        Some(Err(error)) => {
+            // A container can hold packets an MP4 will not take, or timestamps
+            // it cannot order. The encode is slower and always works, so a
+            // failed copy costs time and nothing else.
+            tracing::warn!(%error, "the preview could not be copied; encoding it instead");
+            run(false).await
+        }
+        None => run(false).await,
+    };
 
     state.finish_job(job_id);
 
-    if result.is_err() {
-        // A half-written proxy would be cached and reused as if it were whole.
-        let _ = tokio::fs::remove_file(proxy).await;
+    // Written under a temporary name and only given the real one when whole.
+    // Removing a failed attempt is not enough on its own: a process that is
+    // killed, or a machine that restarts, never gets to remove anything, and
+    // the half-written file used to be found on the next start and played as
+    // if it were the whole video.
+    match result {
+        Ok(()) => tokio::fs::rename(&partial, proxy)
+            .await
+            .map_err(|e| AppError::Internal(format!("the preview could not be kept: {e}"))),
+        Err(error) => {
+            let _ = tokio::fs::remove_file(&partial).await;
+            Err(error)
+        }
     }
-
-    result
 }
 
 /// Extracts filmstrip frames, emitting each one as it is ready.

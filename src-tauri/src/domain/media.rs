@@ -165,7 +165,41 @@ impl MediaSource {
             self.container.split(',').map(str::trim).any(|name| INDEXED_CONTAINERS.contains(&name));
         codec_ok && container_ok
     }
+
+    /// Whether the preview copy can carry this file's pictures over untouched.
+    ///
+    /// A transport stream or a Matroska file of plain H.264 is refused by the
+    /// web view for its container, not its pictures. Moving those packets into
+    /// an MP4 is a pass over the disk, where re-encoding them is a pass over
+    /// every frame: a feature-length recording took minutes to open, and a
+    /// five hour one looked as if it never would. The copy keeps the source's
+    /// full size, which the web view plays as readily as any native file.
+    pub fn preview_copies_video(&self) -> bool {
+        if self.is_still() {
+            return false;
+        }
+        self.video.as_ref().is_some_and(|video| {
+            MP4_VIDEO_COPY.contains(&video.codec.as_str())
+                && video_is_web_decodable(video)
+                // 4:2:2 and 4:4:4 H.264 are valid streams Chromium will not
+                // decode, and a copy cannot change the chroma layout.
+                && matches!(video.pixel_format.as_str(), "yuv420p" | "yuvj420p")
+        })
+    }
+
+    /// Whether the preview copy can carry this file's sound over untouched.
+    pub fn preview_copies_audio(&self) -> bool {
+        self.audio.as_ref().is_some_and(|audio| MP4_AUDIO_COPY.contains(&audio.codec.as_str()))
+    }
 }
+
+/// Video codecs that are both decoded by the web view and accepted by FFmpeg's
+/// MP4 muxer. VP8 and Theora play but have no place in an MP4.
+const MP4_VIDEO_COPY: &[&str] = &["h264", "vp9", "av1"];
+
+/// The same for sound. Vorbis and PCM are left out for the same reason; a
+/// broadcast recording's AC-3 or MP2 is not decoded at all, and is encoded.
+const MP4_AUDIO_COPY: &[&str] = &["aac", "mp3", "opus", "flac"];
 
 /// Containers whose index lets a seek land on exactly the keyframe asked for.
 ///
@@ -205,20 +239,10 @@ pub fn classify_playability(
     let is_matroska = container.split(',').map(str::trim).any(|n| n == "matroska");
 
     if let Some(v) = video {
-        if !WEB_VIDEO_CODECS.contains(&v.codec.as_str()) {
+        if !video_is_web_decodable(v) {
             return Playability::NeedsProxy;
         }
         if is_matroska && !matches!(v.codec.as_str(), "vp8" | "vp9" | "av1") {
-            return Playability::NeedsProxy;
-        }
-        // 10-bit and higher pixel formats have no software fallback in the web view.
-        if v.pixel_format.contains("10le")
-            || v.pixel_format.contains("12le")
-            || v.pixel_format.contains("p010")
-        {
-            return Playability::NeedsProxy;
-        }
-        if v.is_high_dynamic_range() {
             return Playability::NeedsProxy;
         }
     }
@@ -230,6 +254,18 @@ pub fn classify_playability(
     }
 
     Playability::Native
+}
+
+/// Whether the web view can decode a video stream, whatever it is packed in.
+fn video_is_web_decodable(video: &VideoStream) -> bool {
+    if !WEB_VIDEO_CODECS.contains(&video.codec.as_str()) {
+        return false;
+    }
+    // 10-bit and higher pixel formats have no software fallback in the web view.
+    let deep = video.pixel_format.contains("10le")
+        || video.pixel_format.contains("12le")
+        || video.pixel_format.contains("p010");
+    !deep && !video.is_high_dynamic_range()
 }
 
 #[cfg(test)]
@@ -296,5 +332,70 @@ mod tests {
         let mut v = video("h264", "yuv420p");
         v.rotation = 90;
         assert_eq!(v.display_size(), (1080, 1920));
+    }
+
+    fn transport_stream(video: VideoStream, audio_codec: &str) -> MediaSource {
+        MediaSource {
+            path: "C:/rec/live.ts".into(),
+            file_name: "live.ts".into(),
+            size_bytes: 1000,
+            container: "mpegts".into(),
+            duration: Instant::new(60.0).unwrap(),
+            max_duration: Instant::new(60.0).unwrap(),
+            kind: MediaKind::Motion,
+            video: Some(video),
+            audio: Some(AudioStream {
+                index: 1,
+                codec: audio_codec.into(),
+                codec_long: audio_codec.into(),
+                sample_rate: 48_000,
+                channels: 2,
+                channel_layout: None,
+                bit_rate: None,
+            }),
+            playability: Playability::NeedsProxy,
+            idr_keyframes: true,
+        }
+    }
+
+    /// A transport stream of plain H.264 and AAC is refused for its container
+    /// alone, so its preview is a move into an MP4, not a re-encode.
+    #[test]
+    fn a_transport_stream_of_web_codecs_is_previewed_by_copying() {
+        let ts = transport_stream(video("h264", "yuv420p"), "aac");
+        assert_eq!(
+            classify_playability(&ts.container, ts.video.as_ref(), ts.audio.as_ref()),
+            Playability::NeedsProxy
+        );
+        assert!(ts.preview_copies_video());
+        assert!(ts.preview_copies_audio());
+    }
+
+    #[test]
+    fn broadcast_sound_is_encoded_while_the_pictures_are_copied() {
+        let ts = transport_stream(video("h264", "yuv420p"), "ac3");
+        assert!(ts.preview_copies_video());
+        assert!(!ts.preview_copies_audio());
+    }
+
+    #[test]
+    fn pictures_the_web_view_cannot_decode_are_never_copied() {
+        for (codec, pix) in [
+            ("hevc", "yuv420p"),
+            ("mpeg2video", "yuv420p"),
+            ("h264", "yuv420p10le"),
+            ("h264", "yuv422p"),
+            ("vp8", "yuv420p"),
+        ] {
+            let ts = transport_stream(video(codec, pix), "aac");
+            assert!(!ts.preview_copies_video(), "{codec} {pix}");
+        }
+    }
+
+    #[test]
+    fn a_still_is_never_copied() {
+        let mut still = transport_stream(video("h264", "yuv420p"), "aac");
+        still.kind = MediaKind::Still;
+        assert!(!still.preview_copies_video());
     }
 }
