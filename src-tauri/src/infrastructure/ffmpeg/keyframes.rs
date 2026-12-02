@@ -80,6 +80,21 @@ impl Keyframes {
         let index = self.entries.partition_point(|k| k.index <= keyframe.index);
         self.entries.get(index)
     }
+
+    /// Restates every position relative to `origin`, the file's start time.
+    ///
+    /// The container's start time is the earliest of its streams, so a video
+    /// keyframe never truly precedes it; the clamp only absorbs rounding.
+    fn measured_from(mut self, origin: f64) -> Self {
+        if origin == 0.0 {
+            return self;
+        }
+        for keyframe in &mut self.entries {
+            keyframe.at = (keyframe.at - origin).max(0.0);
+            keyframe.lead_start = (keyframe.lead_start - origin).max(0.0);
+        }
+        self
+    }
 }
 
 /// Lists the positions a stream copy can start at.
@@ -103,8 +118,45 @@ pub async fn probe(path: &Path) -> AppResult<Keyframes> {
         path.to_string_lossy().into_owned(),
     ];
 
-    let output = runner::run_capturing_stdout(&tools.ffprobe, &args).await?;
-    Ok(parse(&output))
+    let (output, origin) = tokio::try_join!(
+        runner::run_capturing_stdout(&tools.ffprobe, &args),
+        origin(&tools.ffprobe, path),
+    )?;
+    Ok(parse(&output).measured_from(origin))
+}
+
+/// Where the file's own clock starts, in seconds.
+///
+/// Every position the editor holds is measured from the start of the file,
+/// and so is a time handed to `-ss`: FFmpeg adds the container's start time to
+/// it. A packet's timestamp is on the file's own clock, which starts wherever
+/// the recorder left it — a second and a half into a broadcast capture, over a
+/// minute into a recorded live stream. Read raw, every cut point of such a
+/// file was drawn that far to the right of the picture it belongs to, and a
+/// cut snapped onto one landed somewhere else entirely.
+async fn origin(ffprobe: &Path, path: &Path) -> AppResult<f64> {
+    let args = vec![
+        "-v".into(),
+        "error".into(),
+        "-show_entries".into(),
+        "format=start_time".into(),
+        "-of".into(),
+        "csv=p=0".into(),
+        path.to_string_lossy().into_owned(),
+    ];
+    let output = runner::run_capturing_stdout(ffprobe, &args).await?;
+    Ok(parse_origin(&output))
+}
+
+/// A container that reports no start time starts at zero.
+fn parse_origin(output: &str) -> f64 {
+    output
+        .trim()
+        .trim_end_matches(',')
+        .parse::<f64>()
+        .ok()
+        .filter(|seconds| seconds.is_finite())
+        .unwrap_or(0.0)
 }
 
 /// Parses `pts_time,flags` rows, in the order the packets sit in the file.
@@ -258,6 +310,27 @@ mod tests {
         assert_eq!(keys.last_at_or_before(3.9).map(|k| k.at), Some(2.0));
         assert_eq!(keys.after(&keys.entries[1]).map(|k| k.at), Some(4.0));
         assert!(keys.after(&keys.entries[2]).is_none());
+    }
+
+    /// A recording whose clock starts at 64.6 seconds still has its first
+    /// keyframe at the start of the editor's timeline.
+    #[test]
+    fn positions_are_measured_from_the_files_start_time() {
+        let output = "64.593000,K__\n64.609667,___\n66.593000,K__\n66.576333,___\n";
+        let keys = parse(output).measured_from(parse_origin("64.593000\n"));
+
+        let positions = keys.positions();
+        assert!(positions[0].abs() < 1e-9);
+        assert!((positions[1] - 2.0).abs() < 1e-9);
+        assert!((keys.entries[1].lead_start - 1.983333).abs() < 1e-6);
+        assert_eq!(keys.entries[1].index, 2, "packet counts do not move");
+    }
+
+    #[test]
+    fn a_file_without_a_start_time_starts_at_zero() {
+        assert_eq!(parse_origin("N/A\n"), 0.0);
+        assert_eq!(parse_origin(""), 0.0);
+        assert_eq!(parse_origin("1.466733,\n"), 1.466733);
     }
 }
 

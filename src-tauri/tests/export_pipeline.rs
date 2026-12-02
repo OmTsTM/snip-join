@@ -1537,3 +1537,19 @@ async fn a_transport_streams_preview_is_its_own_packets_in_an_mp4() {
         assert_eq!(dominant(colour_at(&preview, at).await), colour, "at {at}s");
     }
 }
+
+/// The cut points of that recording are measured from its start, as every
+/// other position in the editor is, rather than on the half-minute-late clock
+/// the container carries. They have to agree with the same pictures in an MP4.
+#[tokio::test]
+async fn a_transport_streams_cut_points_are_measured_from_its_start() {
+    let in_mp4 = keyframes::probe(&bframes_fixture().await).await.expect("keyframes");
+    let in_ts = keyframes::probe(&transport_stream_fixture().await).await.expect("keyframes");
+
+    let (a, b) = (in_mp4.positions(), in_ts.positions());
+    assert_eq!(a.len(), b.len(), "{a:?} against {b:?}");
+    for (x, y) in a.iter().zip(&b) {
+        assert!((x - y).abs() < 0.05, "{a:?} against {b:?}");
+    }
+    assert!(b[0] < 0.05, "the first picture is at the start, not at {}", b[0]);
+}

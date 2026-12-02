@@ -428,6 +428,13 @@ media falls back to the ordinary locations rather than failing every write.
   closed window or a restarted machine never got to do: the next start found a
   half-written file and played it as the whole video. The final names moved
   from `proxy-` to `preview-` so no copy written the old way is trusted.
+- **A file's clock does not start at zero.** Every position the editor holds is
+  measured from the start of the file, and so is `-ss`, to which FFmpeg adds the
+  container's start time. Packet timestamps are on the file's own clock, which
+  in a `.ts` starts wherever the recorder left it — 1.5 seconds into a broadcast
+  capture, over a minute into a recorded live stream. `keyframes::probe`
+  subtracts `format=start_time`; read raw, every cut point of such a file sat
+  that far to the right of its picture and a snapped cut landed elsewhere.
 - **A zustand selector must return a reference-stable value.** State is read
   through `useSyncExternalStore`, which compares snapshots by identity, so a
   selector that derives a fresh object or array on every call never compares
@@ -719,7 +726,7 @@ pnpm app:dev -- -- path/to/video.mp4   # open a file at launch
 pnpm typecheck          # tsc --build, strict, both projects
 pnpm test               # renderer unit tests
 pnpm i18n:check         # placeholder parity across locales, and dead keys
-cd src-tauri && cargo test              # 204 unit + 21 end-to-end
+cd src-tauri && cargo test              # 206 unit + 22 end-to-end
 cd src-tauri && cargo clippy --all-targets
 cd src-tauri && cargo fmt --all         # rustfmt.toml sits at the repo root
 pnpm ffmpeg:fetch       # download the FFmpeg that gets bundled
