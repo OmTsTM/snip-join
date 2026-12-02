@@ -221,7 +221,7 @@ fn copy_plan(
             steps: vec![ExportStep {
                 args: transcoder::copy_segment_args(
                     &source.path,
-                    clip.source.start().seconds(),
+                    read_from(clip.source.start().seconds(), index),
                     clip.duration(),
                     aligned_frames(clip, source, index),
                     output,
@@ -251,7 +251,7 @@ fn copy_plan(
         steps.push(ExportStep {
             args: transcoder::copy_segment_args(
                 &source.path,
-                clip.source.start().seconds(),
+                read_from(clip.source.start().seconds(), index),
                 clip.duration(),
                 aligned_frames(clip, source, index),
                 &part,
@@ -279,6 +279,20 @@ fn copy_plan(
         effective_mode: spec.mode,
         re_encoded: 0.0,
     })
+}
+
+/// Where a copy is asked to read from: the start of the file when nothing but
+/// the file's opening lies before `at`.
+///
+/// `transcoder::seek_args` drops a seek to zero because FLV loses its opening
+/// pictures when asked for one, and it does the same for any time up to its
+/// first picture — which a container usually stores a frame or so in, and
+/// which is exactly where a block taken from the start of the file begins.
+fn read_from(at: f64, index: Option<&Keyframes>) -> f64 {
+    match index.and_then(|index| index.entries.first()) {
+        Some(first) if at <= first.at + 1e-6 => 0.0,
+        _ => at,
+    }
 }
 
 /// The packet count of a clip whose both edges sit on keyframes, which is what
@@ -649,6 +663,21 @@ mod tests {
             packets: 1800,
             truncated: false,
         }
+    }
+
+    /// A container stores its first picture a little after zero, and FLV loses
+    /// its opening when asked to seek anywhere up to it, so a copy from that
+    /// first keyframe reads from the start instead.
+    #[test]
+    fn a_copy_from_the_first_keyframe_reads_from_the_start() {
+        let mut late = index();
+        for keyframe in &mut late.entries {
+            keyframe.at += 0.021;
+        }
+        assert_eq!(read_from(0.021, Some(&late)), 0.0);
+        assert_eq!(read_from(0.0, Some(&late)), 0.0);
+        assert_eq!(read_from(2.021, Some(&late)), 2.021);
+        assert_eq!(read_from(0.021, None), 0.021);
     }
 
     /// The same file as HEVC with open groups: two leading pictures after every

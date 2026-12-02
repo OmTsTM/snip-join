@@ -453,6 +453,14 @@ media falls back to the ordinary locations rather than failing every write.
   the piece did not hold. `copy_may_begin_where_the_clips_do` takes the index:
   outside the smart path, any keyframe with leading pictures forces a re-encode,
   and an HEVC file with no index is not trusted.
+- **Never seek to the start of a file.** FLV, asked to `-ss` anywhere up to
+  its first picture, lands past its first keyframe: a copy of the first five
+  seconds came out under four with the picture 0.7 seconds behind the sound,
+  and a decode of the first second returned no frames. `transcoder::seek_args`
+  emits no `-ss` for zero, and `export_plan::read_from` turns a copy from the
+  file's first keyframe — stored a frame or so after zero — into a read from
+  the start. MP4, Matroska and transport streams do not care, which is why
+  only an FLV test catches it.
 - **A file's clock does not start at zero.** Every position the editor holds is
   measured from the start of the file, and so is `-ss`, to which FFmpeg adds the
   container's start time. Packet timestamps are on the file's own clock, which
@@ -751,7 +759,7 @@ pnpm app:dev -- -- path/to/video.mp4   # open a file at launch
 pnpm typecheck          # tsc --build, strict, both projects
 pnpm test               # renderer unit tests
 pnpm i18n:check         # placeholder parity across locales, and dead keys
-cd src-tauri && cargo test              # 209 unit + 23 end-to-end
+cd src-tauri && cargo test              # 211 unit + 24 end-to-end
 cd src-tauri && cargo clippy --all-targets
 cd src-tauri && cargo fmt --all         # rustfmt.toml sits at the repo root
 pnpm ffmpeg:fetch       # download the FFmpeg that gets bundled

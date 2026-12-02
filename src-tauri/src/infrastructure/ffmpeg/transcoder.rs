@@ -144,10 +144,8 @@ pub fn copy_segment_args(
 ) -> Vec<String> {
     let mut args = base_args();
     match frames {
-        Some(_) => {
-            args.extend(["-ss".into(), format!("{:.6}", (start - COPY_SEEK_MARGIN).max(0.0))])
-        }
-        None => args.extend(["-ss".into(), format!("{start:.6}")]),
+        Some(_) => args.extend(seek_args((start - COPY_SEEK_MARGIN).max(0.0))),
+        None => args.extend(seek_args(start)),
     }
     args.extend(["-i".into(), source_path.to_string()]);
     args.extend(["-t".into(), format!("{duration:.6}")]);
@@ -241,7 +239,7 @@ pub fn copy_piece_args(
     output: &Path,
 ) -> Vec<String> {
     let mut args = base_args();
-    args.extend(["-ss".into(), format!("{:.6}", (keyframe_at - COPY_SEEK_MARGIN).max(0.0))]);
+    args.extend(seek_args((keyframe_at - COPY_SEEK_MARGIN).max(0.0)));
     args.extend(["-i".into(), source_path.to_string()]);
     args.extend(["-map".into(), "0:v:0".into()]);
     args.extend(["-c:v".into(), "copy".into()]);
@@ -283,7 +281,7 @@ pub fn encode_piece_args(
     // The pixels stay the way they are stored, exactly like the copied ones
     // beside them; rotation is metadata on the finished file.
     args.extend(["-noautorotate".into()]);
-    args.extend(["-ss".into(), format!("{start:.6}")]);
+    args.extend(seek_args(start));
     args.extend(["-t".into(), format!("{duration:.6}")]);
     args.extend(["-i".into(), source.path.clone()]);
     args.extend(["-map".into(), "0:v:0".into()]);
@@ -375,7 +373,7 @@ pub fn smart_join_args(
         for (index, part) in parts.iter().enumerate() {
             match *part {
                 AudioPart::Source { start, duration } => {
-                    args.extend(["-ss".into(), format!("{start:.6}")]);
+                    args.extend(seek_args(start));
                     args.extend(["-t".into(), format!("{duration:.6}")]);
                     args.extend(["-i".into(), source.path.clone()]);
                     // Padded and then trimmed to exactly the length of the
@@ -683,6 +681,23 @@ fn base_args() -> Vec<String> {
     vec!["-hide_banner".into(), "-nostdin".into(), "-loglevel".into(), "error".into(), "-y".into()]
 }
 
+/// `-ss` for a position measured from the start of the file, or nothing at all
+/// when that position is the start.
+///
+/// Seeking to the beginning is not the same as not seeking on every demuxer.
+/// FLV, asked for any time up to its first picture, lands past the first
+/// keyframe and loses the opening of the video: a copy of the first five
+/// seconds came out under four with its picture starting 0.7 seconds late, and
+/// a decode of the first second returned no frames at all. Reading from the
+/// start is what a seek to zero meant anyway.
+pub(crate) fn seek_args(at: f64) -> Vec<String> {
+    if at <= 0.0 {
+        Vec::new()
+    } else {
+        vec!["-ss".into(), format!("{at:.6}")]
+    }
+}
+
 /// Machine-readable progress on stdout, with the human status line suppressed so
 /// it cannot interleave with it.
 fn progress_args() -> Vec<String> {
@@ -873,6 +888,19 @@ mod tests {
     fn a_copy_makes_the_audio_mapping_optional() {
         let args = copy_segment_args("in.mp4", 0.0, 5.0, None, Path::new("part.mp4"));
         assert!(args.contains(&"0:a:0?".to_string()), "a silent source must not fail the command");
+    }
+
+    /// FLV asked to seek to its start loses the opening of its video, so a
+    /// position at the start is read without a seek at all.
+    #[test]
+    fn nothing_seeks_to_the_start_of_a_file() {
+        let from_start = copy_segment_args("in.flv", 0.0, 5.0, None, Path::new("part.flv"));
+        let bounded = copy_segment_args("in.flv", 0.0, 5.0, Some(150), Path::new("p.flv"));
+        let piece = copy_piece_args("in.flv", 0.0, 150, false, Path::new("p.ts"));
+        for args in [from_start, bounded, piece] {
+            assert!(!args.contains(&"-ss".to_string()), "{args:?}");
+        }
+        assert_eq!(seek_args(2.5), vec!["-ss".to_string(), "2.500000".to_string()]);
     }
 
     #[test]

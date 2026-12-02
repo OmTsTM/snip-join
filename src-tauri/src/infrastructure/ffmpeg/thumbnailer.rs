@@ -33,13 +33,12 @@ pub async fn extract(source: &MediaSource, at: f64) -> AppResult<Thumbnail> {
     let duration = source.duration.seconds();
     let position = at.clamp(0.0, (duration - 0.05).max(0.0));
 
-    let args = vec![
-        "-hide_banner".into(),
-        "-nostdin".into(),
-        "-loglevel".into(),
-        "error".into(),
-        "-ss".into(),
-        format!("{position:.3}"),
+    let mut args: Vec<String> =
+        vec!["-hide_banner".into(), "-nostdin".into(), "-loglevel".into(), "error".into()];
+    // No seek at all for the first frame: FLV loses its opening picture when
+    // asked to seek to the start (see `transcoder::seek_args`).
+    args.extend(super::transcoder::seek_args(position));
+    args.extend([
         "-i".into(),
         source.path.clone(),
         "-frames:v".into(),
@@ -55,7 +54,7 @@ pub async fn extract(source: &MediaSource, at: f64) -> AppResult<Thumbnail> {
         "-c:v".into(),
         "mjpeg".into(),
         "pipe:1".into(),
-    ];
+    ]);
 
     let bytes = runner::run_capturing_bytes(&tools.ffmpeg, &args).await?;
 

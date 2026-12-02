@@ -1263,6 +1263,67 @@ async fn a_snapped_copy_shows_no_frame_twice_at_the_seam() {
     assert_eq!(decode_errors(&output), "");
 }
 
+/// The red, green and blue recording remuxed into FLV, the container of old
+/// web video and of many stream captures.
+async fn flv_fixture() -> PathBuf {
+    let path = workspace().join("recording.flv");
+    let _guard = fixture_lock(&path).await;
+    if path.exists() {
+        return path;
+    }
+    let source = bframes_fixture().await;
+    let tools = locator::tools().expect("FFmpeg must be installed to run these tests");
+    let args: Vec<String> = [
+        "-hide_banner",
+        "-nostdin",
+        "-loglevel",
+        "error",
+        "-y",
+        "-i",
+        &source.to_string_lossy(),
+        "-c",
+        "copy",
+        "-f",
+        "flv",
+        &path.to_string_lossy(),
+    ]
+    .iter()
+    .map(|a| a.to_string())
+    .collect();
+    runner::run_capturing_stdout(&tools.ffmpeg, &args).await.expect("the FLV fixture");
+    path
+}
+
+/// FLV asked to seek to its very start lands past its first keyframe. A copy
+/// of the first five seconds came out under four, with its picture starting
+/// 0.7 seconds after its sound; a block taken from the start of a file is the
+/// most ordinary edit there is.
+#[tokio::test]
+async fn an_flv_cut_from_its_start_keeps_its_opening_pictures() {
+    let path = flv_fixture().await;
+    let source = opened(&path).await;
+    let index = keyframes::probe(&path).await.expect("keyframes");
+    // The first block of a snapped edit: from the file's first keyframe, which
+    // FLV stores a little after zero, to the one after six seconds.
+    let first = index.entries[0].at;
+    let end = index.entries.iter().find(|k| k.at >= 5.9).expect("a keyframe at six").at;
+    let edit = EditList::contiguous(vec![TimeRange::from_seconds(first, end).unwrap()]).unwrap();
+
+    let (output, plan) = export_media_planned(
+        std::slice::from_ref(&source),
+        &edit,
+        ExportSpec::fast(),
+        "opening.flv",
+    )
+    .await;
+
+    assert_eq!(plan.effective_mode, ExportMode::Fast);
+    assert!(!plan.steps[0].args.contains(&"-ss".to_string()), "{:?}", plan.steps[0].args);
+    let expected = ((end - first) * 30.0).round() as u64;
+    assert_eq!(frames_of(&output).await, expected, "every picture up to the keyframe");
+    assert_eq!(band_changes(&output).await, vec![(0, "red")]);
+}
+
 /// Twelve seconds of detailed, moving pictures whose groups start on plain
 /// I-frames rather than on IDRs, with nothing to give that away.
 ///
