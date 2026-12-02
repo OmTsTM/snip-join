@@ -23,6 +23,29 @@ use snipjoin_lib::infrastructure::ffmpeg::{capabilities, keyframes, locator, pro
 
 const FIXTURE_SECONDS: f64 = 30.0;
 
+/// Holds one fixture while it is being produced.
+///
+/// The tests run in parallel and several share a fixture. Without this, one
+/// test found a file another was still writing, took `exists()` for finished,
+/// and failed to probe it — only ever on a cold run, which is every CI run.
+/// One lock per file rather than one for all of them, because a fixture can
+/// be built from another and would otherwise wait on itself.
+async fn fixture_lock(path: &Path) -> tokio::sync::OwnedMutexGuard<()> {
+    type Locks = std::sync::Mutex<
+        std::collections::HashMap<PathBuf, std::sync::Arc<tokio::sync::Mutex<()>>>,
+    >;
+    static LOCKS: std::sync::OnceLock<Locks> = std::sync::OnceLock::new();
+
+    let lock = LOCKS
+        .get_or_init(Default::default)
+        .lock()
+        .expect("fixture locks")
+        .entry(path.to_path_buf())
+        .or_default()
+        .clone();
+    lock.lock_owned().await
+}
+
 fn workspace() -> PathBuf {
     let dir = std::env::temp_dir().join("snipjoin-e2e");
     std::fs::create_dir_all(&dir).expect("scratch directory");
@@ -36,6 +59,7 @@ fn workspace() -> PathBuf {
 /// duration check alone cannot.
 async fn fixture() -> PathBuf {
     let path = workspace().join("source.mp4");
+    let _guard = fixture_lock(&path).await;
     if path.exists() {
         return path;
     }
@@ -92,6 +116,7 @@ async fn fixture() -> PathBuf {
 /// of the first, so the output proves both inputs were read.
 async fn second_fixture() -> PathBuf {
     let path = workspace().join("second.mp4");
+    let _guard = fixture_lock(&path).await;
     if path.exists() {
         return path;
     }
@@ -146,6 +171,7 @@ async fn second_fixture() -> PathBuf {
 /// accident.
 async fn still_fixture() -> PathBuf {
     let path = workspace().join("card.png");
+    let _guard = fixture_lock(&path).await;
     if path.exists() {
         return path;
     }
@@ -447,6 +473,7 @@ async fn band_changes(path: &Path) -> Vec<(usize, &'static str)> {
 /// happens to come out right on it and wrong on everything a phone records.
 async fn bframes_fixture() -> PathBuf {
     let path = workspace().join("bframes.mp4");
+    let _guard = fixture_lock(&path).await;
     if path.exists() {
         return path;
     }
@@ -504,6 +531,7 @@ async fn bframes_fixture() -> PathBuf {
 /// keyframe but the first is followed in the file by pictures shown before it.
 async fn open_gop_fixture() -> PathBuf {
     let path = workspace().join("open-gop.mp4");
+    let _guard = fixture_lock(&path).await;
     if path.exists() {
         return path;
     }
@@ -559,6 +587,7 @@ async fn open_gop_fixture() -> PathBuf {
 /// a portrait recording: stored sideways, shown upright.
 async fn rotated_fixture() -> PathBuf {
     let path = workspace().join("rotated.mp4");
+    let _guard = fixture_lock(&path).await;
     if path.exists() {
         return path;
     }
@@ -1194,6 +1223,7 @@ async fn a_snapped_copy_shows_no_frame_twice_at_the_seam() {
 /// survived a suite that only ever cut colour bands.
 async fn no_idr_h264_fixture() -> PathBuf {
     let path = workspace().join("no-idr-h264.mp4");
+    let _guard = fixture_lock(&path).await;
     if path.exists() {
         return path;
     }
