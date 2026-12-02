@@ -428,6 +428,12 @@ media falls back to the ordinary locations rather than failing every write.
   closed window or a restarted machine never got to do: the next start found a
   half-written file and played it as the whole video. The final names moved
   from `proxy-` to `preview-` so no copy written the old way is trusted.
+- **Only the editor's window stops the jobs when it goes.** `lib.rs` cancels
+  every running FFmpeg on `WindowEvent::Destroyed`, and the splash is a window
+  too: it is destroyed about three seconds in, which is exactly when a file
+  opened at launch starts building its preview. Cancelling on any window left
+  that file with a black stage and no error, and only on the runs where the
+  probe beat the splash. The handler checks for the `main` label.
 - **A file's clock does not start at zero.** Every position the editor holds is
   measured from the start of the file, and so is `-ss`, to which FFmpeg adds the
   container's start time. Packet timestamps are on the file's own clock, which

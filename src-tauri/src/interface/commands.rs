@@ -84,7 +84,12 @@ pub async fn prepare_preview(
 
     let proxy = media_library::proxy_path(&source);
     if !media_library::proxy_is_cached(&proxy) {
-        build_proxy(&app, &state, &source, &proxy, &job_id).await?;
+        if let Err(error) = build_proxy(&app, &state, &source, &proxy, &job_id).await {
+            // The renderer shows a black picture for a preview that could not
+            // be built, so this line is the only place the reason survives.
+            tracing::warn!(%error, file = %source.path, "the preview could not be built");
+            return Err(error);
+        }
     }
 
     app.asset_protocol_scope()

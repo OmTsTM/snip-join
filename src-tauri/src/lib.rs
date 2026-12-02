@@ -100,8 +100,15 @@ pub fn run() {
         })
         .on_window_event(|window, event| {
             // Closing the window must not leave an FFmpeg process encoding in the
-            // background with nothing left to report to.
+            // background with nothing left to report to. Only the editor's
+            // window: the splash is destroyed about three seconds after start,
+            // which is exactly when a file opened at launch begins building its
+            // preview, and stopping every job then cancelled that build and left
+            // the picture black.
             if let tauri::WindowEvent::Destroyed = event {
+                if window.label() != "main" {
+                    return;
+                }
                 if let Some(state) = window.try_state::<EditorState>() {
                     state.cancel_all();
                 }
